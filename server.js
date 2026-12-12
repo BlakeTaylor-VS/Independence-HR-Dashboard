@@ -29,8 +29,23 @@ function getDriveClient() {
 
 const MASTER_FOLDER_ID = '1IWKAcsV53-zm7MQvVWJaqQBAiSeM_be1';
 const SKIP_KEYWORDS = ['old employee', 'archive', 'template', 'test', 'contract', 'adp', 'competenc'];
-const MAX_FILE_BYTES = 2 * 1024 * 1024; // 2MB per file max
-const MAX_FILES_TO_SEND = 12; // max files sent to Claude
+// File limits per scan. The AI service rejects a whole request over ~32MB
+// (files are sent base64, which adds 33%), and any single image over 5MB.
+// So we cap each file AND the total, instead of a flat file count.
+const MAX_IMAGE_BYTES = 3.5 * 1024 * 1024;  // per photo/image
+const MAX_PDF_BYTES   = 10 * 1024 * 1024;   // per PDF
+const MAX_TOTAL_BYTES = 18 * 1024 * 1024;   // all files in one scan combined
+const MAX_FILES_TO_SEND = 20;               // max files sent to Claude
+
+// Scan format version. v2 = Tdap tracked + expiration dates calculated by code.
+// Clinicians scanned before v2 show Tdap as "Re-scan needed" instead of Missing.
+const SCAN_VERSION = 2;
+
+// All tracked credentials (must match CR in public/index.html)
+const CRED_LIST = ['Prof License','Driver License','Car Reg','Car Insurance','CPR','Liability Ins','Physical Exam','TB Clearance','Flu Vaccine','Tdap','Hep B Vaccine','MMR Vaccine','Resume','Badge Photo'];
+const PRESENCE_CREDS = new Set(['Hep B Vaccine','MMR Vaccine','Resume','Badge Photo']);
+// Credentials whose expiration is CALCULATED here from the date on the document
+const RULE_CREDS = new Set(['Physical Exam','TB Clearance','Flu Vaccine','Tdap']);
 
 // ── PERSISTENT CACHE ───────────────────────────────────────────
 const DATA_DIR = fs.existsSync('/data') ? '/data' : path.join(__dirname, '.cache');
@@ -67,6 +82,128 @@ function isActive(folderId) {
   return !!scanCache[folderId];
 }
 console.log('Loaded cache with', Object.keys(scanCache).length, 'entries');
+
+// ── EXPIRATION RULES (single source of truth) ──────────────────
+// Flu (vaccine OR declination): covers the flu season it was given in.
+//   Season starts Aug 1. Anything dated Aug 1 2026 – Jul 31 2027 expires 10/01/2027.
+// Tdap vaccine: date given + 10 years. Tdap declination: on file, no expiration.
+// TB: chest X-ray = +5 years; skin test / blood test / clearance letter = +1 year.
+// Physical Exam: exam date + 1 year.
+function validISO(s) {
+  return typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(new Date(s + 'T00:00:00Z'));
+}
+function addYears(iso, n) {
+  const d = new Date(iso + 'T00:00:00Z');
+  d.setUTCFullYear(d.getUTCFullYear() + n);
+  return d.toISOString().split('T')[0];
+}
+function fluExpires(iso) {
+  const d = new Date(iso + 'T00:00:00Z');
+  const y = d.getUTCFullYear(), m = d.getUTCMonth() + 1;
+  const seasonStart = m >= 8 ? y : y - 1;
+  return (seasonStart + 1) + '-10-01';
+}
+function mdy(iso) { const p = iso.split('-'); return p[1] + '/' + p[2] + '/' + p[0].slice(2); }
+// Returns { e, decl, label } or null if the date is unusable
+function computeExpiration(cred, docDate, kind) {
+  kind = (kind || '').toLowerCase();
+  if (cred === 'Tdap' && kind === 'declination') return { e: null, decl: true, label: 'Tdap declination' };
+  if (!validISO(docDate)) return null;
+  // A document dated in the future is a misread — don't trust it
+  if (new Date(docDate + 'T00:00:00Z') > new Date(Date.now() + 86400000)) return null;
+  if (cred === 'Flu Vaccine') {
+    const decl = kind === 'declination';
+    return { e: fluExpires(docDate), decl, label: (decl ? 'Flu declination ' : 'Flu vaccine ') + mdy(docDate) };
+  }
+  if (cred === 'Tdap') return { e: addYears(docDate, 10), decl: false, label: 'Tdap given ' + mdy(docDate) };
+  if (cred === 'TB Clearance') {
+    if (kind === 'xray') return { e: addYears(docDate, 5), decl: false, label: 'Chest X-ray ' + mdy(docDate) };
+    const what = kind === 'clearance' ? 'TB clearance letter ' : 'TB test ';
+    return { e: addYears(docDate, 1), decl: false, label: what + mdy(docDate) };
+  }
+  if (cred === 'Physical Exam') return { e: addYears(docDate, 1), decl: false, label: 'Exam ' + mdy(docDate) };
+  return null;
+}
+// Apply the rules to a fresh AI result: the AI reports the date ON the document (d)
+// and the type (ty); the code calculates the expiration (e).
+function applyRules(creds) {
+  if (!creds) return;
+  for (const k of RULE_CREDS) {
+    const v = creds[k];
+    if (!v || v.m || v.na) continue;
+    const r = computeExpiration(k, v.d, v.ty);
+    if (r) {
+      v.e = r.e;
+      v.decl = r.decl;
+      v.nt = r.label + (v.nt ? ' · ' + v.nt : '');
+    } else if (k === 'Flu Vaccine' || k === 'Tdap') {
+      // Never trust an AI-guessed expiration for flu/Tdap — no readable date means Needs Review
+      v.e = null;
+    }
+  }
+}
+
+// ── MANUAL OVERRIDES (HR enters a date by hand; saved on the Render disk) ──
+// { folderId: { cred: { e, decl, onFile, nt, at } } }
+// A manual entry is used unless a later scan finds a NEWER expiration date.
+const OVERRIDE_FILE = path.join(DATA_DIR, 'ihrd_overrides.json');
+let overrides = {};
+try { if (fs.existsSync(OVERRIDE_FILE)) overrides = JSON.parse(fs.readFileSync(OVERRIDE_FILE, 'utf8')); }
+catch (e) { console.error('Override load error:', e.message); }
+function saveOverrides() {
+  try { fs.writeFileSync(OVERRIDE_FILE, JSON.stringify(overrides), 'utf8'); }
+  catch (e) { console.error('Override save error:', e.message); }
+}
+// Returns a COPY of scan data with manual entries merged in (cache itself is never changed)
+function withOverrides(folderId, data) {
+  if (!data || !data.credentials) return data;
+  const ov = overrides[folderId];
+  if (!ov || !Object.keys(ov).length) return data;
+  const out = JSON.parse(JSON.stringify(data));
+  for (const cred of Object.keys(ov)) {
+    const o = ov[cred];
+    const raw = out.credentials[cred] || {};
+    const isHeic = /heic/i.test(raw.nt || '');
+    const rawGood = !raw.m && !isHeic && (raw.e || raw.decl || PRESENCE_CREDS.has(cred));
+    const overrideNewer = o.e && raw.e && o.e > raw.e;
+    if (!rawGood || overrideNewer) {
+      out.credentials[cred] = { e: o.e || null, m: false, na: false, decl: !!o.decl, nt: o.nt, ov: true };
+    }
+  }
+  return out;
+}
+
+app.post('/api/override/:folderId', (req, res) => {
+  const { folderId } = req.params;
+  const { cred, action, date, kind } = req.body || {};
+  if (!CRED_LIST.includes(cred)) return res.status(400).json({ error: 'Unknown credential' });
+  if (!scanCache[folderId]) return res.status(400).json({ error: 'Scan this clinician first' });
+  overrides[folderId] = overrides[folderId] || {};
+
+  if (action === 'clear') {
+    delete overrides[folderId][cred];
+  } else {
+    let entry;
+    const today = new Date().toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: '2-digit', timeZone: 'America/Los_Angeles' });
+    if (kind === 'onfile') {
+      entry = { e: null, decl: false, onFile: true, nt: 'Marked on file by HR ' + today };
+    } else if (kind === 'expires') {
+      if (!validISO(date)) return res.status(400).json({ error: 'Invalid date' });
+      entry = { e: date, decl: false, nt: 'Entered by HR ' + today };
+    } else {
+      // Date on the document — expiration calculated with the same rules as scans
+      if (!RULE_CREDS.has(cred)) return res.status(400).json({ error: 'Enter the expiration date for this credential' });
+      const r = computeExpiration(cred, date, kind);
+      if (!r) return res.status(400).json({ error: 'Invalid or future date' });
+      entry = { e: r.e, decl: r.decl, nt: r.label + ' · entered by HR ' + today };
+    }
+    entry.at = Date.now();
+    overrides[folderId][cred] = entry;
+  }
+  saveOverrides();
+  console.log('Override', action === 'clear' ? 'cleared' : 'set', folderId, cred);
+  res.json({ ok: true, data: withOverrides(folderId, scanCache[folderId].data) });
+});
 
 // ── ONE-TIME FIX: chest X-ray TB clearance is valid 5 years, not 1 ──
 // Corrects results already saved, so nobody needs to be re-scanned.
@@ -114,7 +251,7 @@ app.get('/api/clinicians', async (req, res) => {
       .map(f => ({
         id: f.id,
         name: f.name,
-        cachedData: scanCache[f.id] ? scanCache[f.id].data : null,
+        cachedData: scanCache[f.id] ? withOverrides(f.id, scanCache[f.id].data) : null,
         lastScanned: scanCache[f.id] ? scanCache[f.id].scannedAt : null,
         active: isActive(f.id),
       }));
@@ -223,59 +360,55 @@ app.get('/api/scan/:folderId', async (req, res) => {
       (f.mimeType === 'image/heic' || f.mimeType === 'image/heif' || f.mimeType === 'image/heic-sequence' || f.mimeType === 'image/heif-sequence')
     );
 
-    const skippedLarge = candidates.filter(f => parseInt(f.size || 0) > MAX_FILE_BYTES).map(f => f.name);
-
     // Priority keywords — credential files get sent to Claude first
     const PRIORITY_KEYWORDS = [
       'license', 'cert', 'cpr', 'bls', 'insurance', 'registration', 'reg',
-      'physical', 'exam', 'tb', 'ppd', 'flu', 'vaccine', 'immunization',
-      'driver', 'dl', 'clearance', 'liability', 'hep', 'hepatitis', 'mmr',
-      'measles', 'resume', 'badge', 'photo', 'headshot', 'varicella', 'varceilla'
+      'physical', 'exam', 'tb', 'ppd', 'flu', 'influenza', 'vaccine', 'vax', 'immunization',
+      'declin', 'tdap', 'pertussis', 'x-ray', 'xray', 'chest', 'quantiferon', 'qft', 'igra',
+      'driver', 'dl', 'clearance', 'liability', 'malpractice', 'hpso', 'acord',
+      'hep', 'hepatitis', 'mmr', 'measles', 'resume', 'badge', 'photo', 'headshot',
+      'varicella', 'varceilla', 'dmv', 'auto'
     ];
     const SKIP_KEYWORDS_FILE = [
       'ssn', 'social security', 'voided', 'bgc', 'background',
       'onboarding', 'guide', 'handbook', 'w4', 'w-4',
       'i9', 'i-9', 'direct deposit', 'offer letter', 'contract', 'skills',
-      'checklist', 'tdap', 'covid', 'booster',
+      'checklist', 'covid', 'booster',
       'pediatric', 'competency', 'meet', 'recording', 'transcript'
     ];
 
-    const underLimit = candidates.filter(f => parseInt(f.size || 0) <= MAX_FILE_BYTES);
+    // Sort: credential files first, irrelevant files last, NEWEST first within each group
+    // (so this year's flu declination is read before last year's)
+    const rank = f => {
+      const n = f.name.toLowerCase();
+      if (PRIORITY_KEYWORDS.some(k => n.includes(k))) return 0;
+      if (SKIP_KEYWORDS_FILE.some(k => n.includes(k))) return 2;
+      return 1;
+    };
+    const prioritized = candidates.slice().sort((a, b) =>
+      (rank(a) - rank(b)) || (new Date(b.modifiedTime) - new Date(a.modifiedTime))
+    );
 
-    // Sort: credential files first, irrelevant files last
-    const prioritized = underLimit.sort((a, b) => {
-      const aName = a.name.toLowerCase();
-      const bName = b.name.toLowerCase();
-      const aSkip = SKIP_KEYWORDS_FILE.some(k => aName.includes(k));
-      const bSkip = SKIP_KEYWORDS_FILE.some(k => bName.includes(k));
-      const aPriority = PRIORITY_KEYWORDS.some(k => aName.includes(k));
-      const bPriority = PRIORITY_KEYWORDS.some(k => bName.includes(k));
-      if (aPriority && !bPriority) return -1;
-      if (!aPriority && bPriority) return 1;
-      if (!aSkip && bSkip) return -1;
-      if (aSkip && !bSkip) return 1;
-      return 0;
-    });
-
-    const readableFiles = prioritized.slice(0, MAX_FILES_TO_SEND);
-
-    console.log('Files:', allFiles.length, '| Sending:', readableFiles.length, '| Skipped large:', skippedLarge.length);
-    console.log('File order:', readableFiles.map(f => f.name).join(', '));
+    const isHeicFile = f => f.name.toLowerCase().endsWith('.heic') || f.name.toLowerCase().endsWith('.heif') ||
+      ['image/heic', 'image/heif', 'image/heic-sequence', 'image/heif-sequence'].includes(f.mimeType);
 
     const msgContent = [];
+    const skippedLarge = [];   // single file too big for the AI service
+    const skippedBudget = [];  // scan already full
+    let usedBytes = 0, sentCount = 0;
 
-    // Note oversized files
-    if (skippedLarge.length) {
-      msgContent.push({ type: 'text', text: 'Note — these files were too large to read:\n' + skippedLarge.join('\n') + '\n\n' });
-    }
-
-    // Download each file one at a time
-    for (const file of readableFiles) {
-      const isHeic = file.name.toLowerCase().endsWith('.heic') || file.name.toLowerCase().endsWith('.heif') || file.mimeType === 'image/heic' || file.mimeType === 'image/heif' || file.mimeType === 'image/heic-sequence' || file.mimeType === 'image/heif-sequence';
+    // Download each file one at a time, staying inside the size budget
+    for (const file of prioritized) {
+      const size = parseInt(file.size || 0);
+      const isPdf = file.mimeType === 'application/pdf';
+      const isHeic = isHeicFile(file);
+      if (size > (isPdf ? MAX_PDF_BYTES : MAX_IMAGE_BYTES)) { skippedLarge.push(file.name); continue; }
+      if (sentCount >= MAX_FILES_TO_SEND || usedBytes + size > MAX_TOTAL_BYTES) { skippedBudget.push(file.name); continue; }
+      const uploaded = (file.modifiedTime || '').split('T')[0];
       try {
-        console.log('Downloading:', file.name, isHeic ? '(HEIC→JPEG)' : '', '(', Math.round(parseInt(file.size||0)/1024), 'KB)');
+        console.log('Downloading:', file.name, isHeic ? '(HEIC→JPEG)' : '', '(', Math.round(size/1024), 'KB)');
 
-        let b64, mediaType;
+        let buf, mediaType;
 
         if (isHeic) {
           // HEIC files: try Drive export to JPEG, skip if it fails
@@ -285,7 +418,7 @@ app.get('/api/scan/:folderId', async (req, res) => {
               { fileId: file.id, mimeType: 'image/jpeg' },
               { responseType: 'arraybuffer' }
             );
-            b64 = Buffer.from(exportRes.data).toString('base64');
+            buf = Buffer.from(exportRes.data);
             mediaType = 'image/jpeg';
             exportRes.data = null;
             console.log('HEIC converted to JPEG OK:', file.name);
@@ -301,20 +434,26 @@ app.get('/api/scan/:folderId', async (req, res) => {
             { fileId: file.id, alt: 'media' },
             { responseType: 'arraybuffer' }
           );
-          b64 = Buffer.from(dlRes.data).toString('base64');
-          mediaType = file.mimeType === 'application/pdf' ? 'application/pdf' : file.mimeType;
+          buf = Buffer.from(dlRes.data);
+          mediaType = isPdf ? 'application/pdf' : file.mimeType;
           dlRes.data = null;
         }
+
+        // Re-check real size (Drive size can be blank, and HEIC→JPEG changes it)
+        if (buf.length > (isPdf ? MAX_PDF_BYTES : MAX_IMAGE_BYTES)) { skippedLarge.push(file.name); continue; }
+        if (usedBytes + buf.length > MAX_TOTAL_BYTES) { skippedBudget.push(file.name); continue; }
+        usedBytes += buf.length;
+        sentCount++;
 
         msgContent.push({
           type: mediaType === 'application/pdf' ? 'document' : 'image',
           source: {
             type: 'base64',
             media_type: mediaType,
-            data: b64
+            data: buf.toString('base64')
           }
         });
-        msgContent.push({ type: 'text', text: '(File: ' + file.name + ')\n' });
+        msgContent.push({ type: 'text', text: '(File: ' + file.name + ' — uploaded ' + uploaded + ')\n' });
         console.log('Added:', file.name);
       } catch (e) {
         console.error('Download failed:', file.name, e.message);
@@ -322,6 +461,15 @@ app.get('/api/scan/:folderId', async (req, res) => {
       }
     }
 
+    console.log('Files:', allFiles.length, '| Sent:', sentCount, '(' + Math.round(usedBytes/1048576*10)/10 + 'MB)',
+      '| Too large:', skippedLarge.length, '| Over budget:', skippedBudget.length);
+
+    // Tell the AI about files that exist but were not read, so it does not mark them Missing
+    const notRead = skippedLarge.concat(skippedBudget);
+    if (notRead.length) {
+      msgContent.push({ type: 'text', text: 'These files EXIST in the folder but could not be read (too large or too many files):\n' + notRead.join('\n') +
+        '\nIf one of these filenames clearly matches a credential you found no other document for, set m:false, e:null, nt:"File not read — check manually".\n\n' });
+    }
     // If nothing readable at all, still return a scanned result
     if (msgContent.length === 0) {
       console.log('No readable files — returning empty scan');
@@ -332,16 +480,66 @@ app.get('/api/scan/:folderId', async (req, res) => {
     }
 
     const today = new Date().toISOString().split('T')[0];
-    msgContent.push({
-      type: 'text',
-      text: 'Today: ' + today + '. You are reviewing HR documents for a home health therapy clinician. Extract credential information for these 13 items.\n\nCREDENTIALS WITH EXPIRATION DATES:\n- Prof License: state therapy license expiration (PT, PTA, OT, COTA, SLP)\n- Driver License: expiration date on the ID card\n- Car Reg: registration valid-through date (DMV card)\n- Car Insurance: policy expiration date\n- CPR: card expiration or completion date + 2 years\n- Liability Ins: malpractice/professional liability expiration (N/A for W2 employees — set na:true)\n- Physical Exam: exam/visit date + 1 year = expiration\n- TB Clearance: if the document is a CHEST X-RAY, expiration = X-ray date + 5 years. If it is a skin test (TST/PPD) or blood test (QuantiFERON/IGRA), expiration = test date + 1 year. Always state in nt which type it is (e.g. \"Chest X-ray 4/11/2025\").\n- Flu Vaccine: expires Oct 1 of the following flu season year\n\nPRESENCE-ONLY CREDENTIALS (no expiration — just confirm document exists):\n- Hep B Vaccine: proof of Hepatitis B vaccination series or titer. Set e:null always. Set m:false if ANY immunization record, vaccine record, or shot record showing Hep B is present.\n- MMR Vaccine: proof of MMR/Measles vaccination or titer. Set e:null always. Set m:false if ANY immunization record showing MMR/Measles is present. Varicella records may be in the same document.\n- Resume: any resume or CV document. Set e:null, m:false if present.\n- Badge Photo: any headshot, badge photo, or profile photo. Set e:null, m:false if present.\n\nIMPORTANT RULES:\n- Documents may be photos or PDFs — read carefully regardless of image quality\n- Use the FILENAME as a strong hint for which credential each file contains\n- A single immunization record PDF may satisfy Hep B, MMR, and Flu Vaccine simultaneously — check carefully\n- If a document EXISTS but date is unclear: set e:null, m:false, note briefly in nt\n- Only set m:true if NO document exists for that credential\n- W2 employees: set Liability Ins na:true\n\nEMPLOYMENT TYPE: Set employmentType to "1099" if there is ANY liability/malpractice insurance certificate (e.g. ACORD, HPSO, CM&F) or 1099/W-9/independent contractor document; otherwise "W2". If a liability insurance certificate exists, ALWAYS record its expiration in Liability Ins with na:false — never mark it N/A when a certificate is on file.\n\nReturn ONLY this JSON (employmentType is either "1099" or "W2"), no other text:\n{"employmentType":"1099","credentials":{"Prof License":{"e":"2027-01-01","m":false,"na":false,"nt":""},"Driver License":{"e":null,"m":false,"na":false,"nt":""},"Car Reg":{"e":null,"m":false,"na":false,"nt":""},"Car Insurance":{"e":null,"m":false,"na":false,"nt":""},"CPR":{"e":null,"m":false,"na":false,"nt":""},"Liability Ins":{"e":null,"m":false,"na":false,"nt":""},"Physical Exam":{"e":null,"m":false,"na":false,"nt":""},"TB Clearance":{"e":null,"m":false,"na":false,"nt":""},"Flu Vaccine":{"e":null,"m":false,"na":false,"nt":""},"Hep B Vaccine":{"e":null,"m":false,"na":false,"nt":""},"MMR Vaccine":{"e":null,"m":false,"na":false,"nt":""},"Resume":{"e":null,"m":false,"na":false,"nt":""},"Badge Photo":{"e":null,"m":false,"na":false,"nt":""}}}'
-    });
+    const PROMPT = [
+      'Today: ' + today + '. You are reviewing HR documents for a home health therapy clinician. Extract credential information for these 14 items.',
+      '',
+      'CREDENTIALS WHERE YOU READ THE EXPIRATION DATE (put it in e):',
+      '- Prof License: state therapy license expiration (PT, PTA, OT, COTA, SLP)',
+      '- Driver License: expiration date on the ID card',
+      '- Car Reg: registration valid-through date (DMV card)',
+      '- Car Insurance: policy expiration date',
+      '- CPR: card expiration date; if only a completion/issue date is shown, completion date + 2 years',
+      '- Liability Ins: malpractice/professional liability expiration (N/A for W2 employees — set na:true)',
+      '',
+      'CREDENTIALS WHERE YOU REPORT THE DATE ON THE DOCUMENT (put it in d, leave e:null — the system calculates expiration):',
+      '- Physical Exam: d = exam/visit date (or date the provider signed the form). ty = "exam".',
+      '- TB Clearance: d = date of the X-ray, test reading, or clearance letter. ty = "xray" for a chest X-ray; "test" for a skin test (TST/PPD) or blood test (QuantiFERON/IGRA/T-Spot); "clearance" for a provider TB clearance letter, TB symptom screening/questionnaire, or risk assessment form. A signed TB clearance letter or symptom screen COUNTS — do not mark it missing.',
+      '- Flu Vaccine: d = date the flu shot was given, OR the date a flu vaccine DECLINATION form was signed. ty = "vaccine" or "declination". A signed declination form COUNTS as the flu credential — never mark Flu missing when a signed flu declination exists. If several flu documents exist, use the MOST RECENT one.',
+      '- Tdap: d = date the Tdap (tetanus, diphtheria, pertussis) shot was given, OR date a Tdap declination was signed. ty = "vaccine" or "declination". A Td-only shot (no pertussis) counts as "vaccine". Tdap may appear on an immunization record.',
+      '',
+      'PRESENCE-ONLY CREDENTIALS (no expiration — just confirm document exists):',
+      '- Hep B Vaccine: proof of Hepatitis B vaccination series, titer, OR a signed Hep B declination. Set e:null always. Set m:false if ANY immunization record, vaccine record, shot record, or declination showing Hep B is present.',
+      '- MMR Vaccine: proof of MMR/Measles vaccination, titer, or a signed MMR declination. Set e:null always. Set m:false if ANY such record is present. Varicella records may be in the same document.',
+      '- Resume: any resume or CV document. Set e:null, m:false if present.',
+      '- Badge Photo: any headshot, badge photo, or profile photo. Set e:null, m:false if present.',
+      '',
+      'IMPORTANT RULES:',
+      '- Documents may be photos or PDFs — read carefully regardless of image quality',
+      '- Use the FILENAME as a strong hint for which credential each file contains',
+      '- If several files cover the same credential, use the NEWEST document (check the dates on them and the upload dates)',
+      '- A single immunization record PDF may satisfy Hep B, MMR, Flu Vaccine and Tdap simultaneously — check carefully',
+      '- All dates must be YYYY-MM-DD',
+      '- If a document EXISTS but its date is unclear: set e:null and d:null, m:false, note briefly in nt',
+      '- Only set m:true if NO document exists for that credential',
+      '- W2 employees: set Liability Ins na:true',
+      '- Keep nt short (under 60 characters)',
+      '',
+      'EMPLOYMENT TYPE: Set employmentType to "1099" if there is ANY liability/malpractice insurance certificate (e.g. ACORD, HPSO, CM&F) or 1099/W-9/independent contractor document; otherwise "W2". If a liability insurance certificate exists, ALWAYS record its expiration in Liability Ins with na:false — never mark it N/A when a certificate is on file.',
+      '',
+      'Return ONLY this JSON (employmentType is either "1099" or "W2"), no other text:',
+      '{"employmentType":"1099","credentials":{' +
+        '"Prof License":{"e":"2027-01-01","m":false,"na":false,"nt":""},' +
+        '"Driver License":{"e":null,"m":false,"na":false,"nt":""},' +
+        '"Car Reg":{"e":null,"m":false,"na":false,"nt":""},' +
+        '"Car Insurance":{"e":null,"m":false,"na":false,"nt":""},' +
+        '"CPR":{"e":null,"m":false,"na":false,"nt":""},' +
+        '"Liability Ins":{"e":null,"m":false,"na":false,"nt":""},' +
+        '"Physical Exam":{"d":"2026-03-15","ty":"exam","e":null,"m":false,"na":false,"nt":""},' +
+        '"TB Clearance":{"d":null,"ty":"test","e":null,"m":false,"na":false,"nt":""},' +
+        '"Flu Vaccine":{"d":"2026-10-12","ty":"declination","e":null,"m":false,"na":false,"nt":""},' +
+        '"Tdap":{"d":null,"ty":"vaccine","e":null,"m":false,"na":false,"nt":""},' +
+        '"Hep B Vaccine":{"e":null,"m":false,"na":false,"nt":""},' +
+        '"MMR Vaccine":{"e":null,"m":false,"na":false,"nt":""},' +
+        '"Resume":{"e":null,"m":false,"na":false,"nt":""},' +
+        '"Badge Photo":{"e":null,"m":false,"na":false,"nt":""}}}'
+    ].join('\n');
+    msgContent.push({ type: 'text', text: PROMPT });
 
-    console.log('Calling Claude with', readableFiles.length, 'files...');
+    console.log('Calling Claude with', sentCount, 'files...');
     const aiRes = await anthropic.messages.create({
       model: 'claude-sonnet-4-6',
-      max_tokens: 2500,
-      system: 'You are a JSON-only credential extraction API for a healthcare staffing company. Your job is to read HR documents — which may be photos, scanned images, or PDFs — and extract expiration dates. RULES: (1) Always respond with ONLY a valid JSON object, nothing else — no explanations, no markdown, no preamble. Start with { end with }. (2) Make your BEST GUESS from whatever is visible. If a document is a photo of a license, read the expiration date from the card even if the image quality is imperfect. (3) Only set m:true if there is truly NO document present for that credential at all. If a document exists but you cannot read the date clearly, set e:null and put a brief note in nt — do NOT set m:true. (4) For image files, look carefully at all text including small print, watermarks, and corners where expiration dates typically appear. (5) Use the filename as a strong hint — a file named "DriverLicense" contains the driver license credential. (6) If you can see a date anywhere on the document, use it. Partial dates are better than nothing.',
+      max_tokens: 4000,
+      system: 'You are a JSON-only credential extraction API for a home health therapy training and contracting company. Your job is to read HR documents — which may be photos, scanned images, or PDFs — and extract dates. RULES: (1) Always respond with ONLY a valid JSON object, nothing else — no explanations, no markdown, no preamble. Start with { end with }. (2) Make your BEST GUESS from whatever is visible. If a document is a photo of a license, read the expiration date from the card even if the image quality is imperfect. (3) Only set m:true if there is truly NO document present for that credential at all. If a document exists but you cannot read the date clearly, leave the date null and put a brief note in nt — do NOT set m:true. (4) For image files, look carefully at all text including small print, watermarks, and corners where dates typically appear. (5) Use the filename as a strong hint — a file named "DriverLicense" contains the driver license credential. (6) Signed declination forms count as the credential for Flu, Tdap, Hep B and MMR. (7) Follow the d/ty/e instructions for each credential exactly.',
       messages: [{ role: 'user', content: msgContent }],
     });
 
@@ -365,6 +563,9 @@ app.get('/api/scan/:folderId', async (req, res) => {
       throw new Error('AI response was not valid JSON even after extraction: ' + parseErr.message);
     }
     parsed.scanned = true;
+    parsed.v = SCAN_VERSION;
+    // Calculate Flu / Tdap / TB / Physical Exam expirations from the document dates
+    applyRules(parsed.credentials);
     // New scans already apply the 5-year X-ray rule — don't let the startup fix add 4 more years
     if (parsed.credentials && parsed.credentials['TB Clearance']) parsed.credentials['TB Clearance'].xrayFixed = true;
 
@@ -372,7 +573,7 @@ app.get('/api/scan/:folderId', async (req, res) => {
     saveCache(scanCache);
 
     console.log('=== SCAN COMPLETE:', folderId);
-    res.json(parsed);
+    res.json(withOverrides(folderId, parsed));
 
   } catch (err) {
     console.error('=== SCAN FAILED:', folderId, err.message);
