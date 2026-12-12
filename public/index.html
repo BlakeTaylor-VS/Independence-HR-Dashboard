@@ -29,7 +29,7 @@ nav{background:#2B3FA0;height:48px;display:flex;align-items:center;padding:0 24p
 .hbar-r{margin-left:auto;display:flex;align-items:center;gap:8px}
 
 /* KPI STRIP */
-.kstrip{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;margin-bottom:16px}
+.kstrip{display:grid;grid-template-columns:repeat(7,1fr);gap:10px;margin-bottom:16px}
 .kc{background:#fff;border:1px solid #E2E4F0;border-radius:8px;padding:12px 14px}
 .kc .kn{font-size:22px;font-weight:800;line-height:1}
 .kc .kl{font-size:10px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;color:#8C90AD;margin-top:3px}
@@ -38,6 +38,7 @@ nav{background:#2B3FA0;height:48px;display:flex;align-items:center;padding:0 24p
 .kc.blue .kn{color:#3D52D5}
 .kc.green .kn{color:#15803D}
 .kc.gray .kn{color:#8C90AD}
+.kc.teal .kn{color:#0E7490}
 
 /* FILTER BUTTONS */
 .frow{display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap;align-items:center}
@@ -104,6 +105,14 @@ nav{background:#2B3FA0;height:48px;display:flex;align-items:center;padding:0 24p
 .cc.missing{background:#EEF1FF;border-color:#C5CDFA}
 .cc.na{background:#F8F9FA;border-color:#E2E4F0;opacity:.6}
 .cc.heic{background:#F5F0FF;border-color:#A78BFA;border-width:2px}
+.cc.review{background:#ECFEFF;border-color:#67E8F9}
+.cc.unscanned{background:#F8F9FA;border-color:#D4D6E8;border-style:dashed}
+.cc{position:relative}
+.cc .ed{position:absolute;top:6px;right:6px;border:none;background:rgba(0,0,0,.05);border-radius:4px;font-size:10px;cursor:pointer;padding:2px 5px;color:#3D52D5}
+.cc .ed:hover{background:#3D52D5;color:#fff}
+.ovtag{display:inline-block;font-size:8px;font-weight:800;letter-spacing:.5px;background:#2B3FA0;color:#fff;border-radius:3px;padding:1px 4px;margin-left:4px;vertical-align:middle}
+.brev{background:#ECFEFF;color:#0E7490}
+.ci.review{background:#ECFEFF;color:#0E7490}
 .cn{font-size:10px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;color:#8C90AD;margin-bottom:3px}
 .cd{font-size:12px;font-weight:700;color:#1A1D2E}
 .cs{font-size:10px;font-weight:600;margin-top:2px}
@@ -192,6 +201,7 @@ nav{background:#2B3FA0;height:48px;display:flex;align-items:center;padding:0 24p
   <div class="nl" id="nav-queue" onclick="showTab('queue')">HR Action Queue</div>
   <div class="nl" id="nav-log" onclick="showTab('log')">Activity Log</div>
   <div class="nav-r">
+    <button class="scan-btn" id="outdatedBtn" onclick="scanOutdated()" style="display:none" title="Re-scan clinicians scanned before Tdap tracking and the new date rules"></button>
     <button class="scan-btn" id="scanBtn" onclick="scanAll()">&#8635; Refresh All</button>
   </div>
 </nav>
@@ -217,6 +227,7 @@ nav{background:#2B3FA0;height:48px;display:flex;align-items:center;padding:0 24p
     <div class="kc red"><div class="kn" id="kE">—</div><div class="kl">Expired</div></div>
     <div class="kc amber"><div class="kn" id="kS">—</div><div class="kl">Expiring ≤30d</div></div>
     <div class="kc blue"><div class="kn" id="kM">—</div><div class="kl">Missing</div></div>
+    <div class="kc teal"><div class="kn" id="kR">—</div><div class="kl">Needs Review</div></div>
     <div class="kc green"><div class="kn" id="kC">—</div><div class="kl">Compliant</div></div>
     <div class="kc gray"><div class="kn" id="kN">—</div><div class="kl" id="kNl">Active Clinicians</div></div>
     <div class="kc gray"><div class="kn" id="kQ">—</div><div class="kl">Items to Collect</div></div>
@@ -236,6 +247,7 @@ nav{background:#2B3FA0;height:48px;display:flex;align-items:center;padding:0 24p
     <button class="fb red" id="f-expired" onclick="sf('expired')">🔴 Expired</button>
     <button class="fb amber" id="f-soon" onclick="sf('soon')">⚠️ Expiring Soon</button>
     <button class="fb blue" id="f-missing" onclick="sf('missing')">Missing Docs</button>
+    <button class="fb" id="f-review" onclick="sf('review')" style="border-color:#67E8F9;color:#0E7490">🔎 Needs Review</button>
     <button class="fb green" id="f-ok" onclick="sf('ok')">✅ Compliant</button>
     <button class="fb" id="f-pending" onclick="sf('pending')">Not Scanned</button>
     <button class="fb onbf" id="f-onb" onclick="sf('onb')">⏸ Onboarding</button>
@@ -279,6 +291,7 @@ nav{background:#2B3FA0;height:48px;display:flex;align-items:center;padding:0 24p
     <button class="fb red" id="qf-expired" onclick="qsf('expired')">🔴 Expired</button>
     <button class="fb amber" id="qf-expiring" onclick="qsf('expiring')">⚠️ Expiring Soon</button>
     <button class="fb blue" id="qf-missing" onclick="qsf('missing')">Missing Docs</button>
+    <button class="fb" id="qf-review" onclick="qsf('review')" style="border-color:#67E8F9;color:#0E7490">🔎 Needs Review</button>
     <button class="fb" id="qf-heic" onclick="qsf('heic')" style="border-color:#A78BFA;color:#7C3AED">📱 HEIC Files</button>
   </div>
 
@@ -320,7 +333,13 @@ nav{background:#2B3FA0;height:48px;display:flex;align-items:center;padding:0 24p
 <script>
 // ── CONSTANTS ─────────────────────────────────────────────────
 const T = new Date(new Date().toISOString().split('T')[0]);
-const CR = ['Prof License','Driver License','Car Reg','Car Insurance','CPR','Liability Ins','Physical Exam','TB Clearance','Flu Vaccine','Hep B Vaccine','MMR Vaccine','Resume','Badge Photo'];
+const CR = ['Prof License','Driver License','Car Reg','Car Insurance','CPR','Liability Ins','Physical Exam','TB Clearance','Flu Vaccine','Tdap','Hep B Vaccine','MMR Vaccine','Resume','Badge Photo'];
+// Scan format version (must match SCAN_VERSION in server.js). Older scans did not check Tdap.
+const SCAN_VERSION = 2;
+// Credentials whose expiration IHRD calculates from the date on the document
+const CR_RULE = new Set(['Physical Exam','TB Clearance','Flu Vaccine','Tdap']);
+// What to ask the clinician for, in Signal messages
+const CR_ASK = { 'Flu Vaccine': ' (current-season flu shot record or signed flu declination)', 'Tdap': ' (Tdap shot record or signed Tdap declination)', 'TB Clearance': ' (TB test, chest X-ray, or TB clearance letter)' };
 // Presence-only credentials — no expiration date, just on file or not
 const CR_PRESENCE = new Set(['Hep B Vaccine','MMR Vaccine','Resume','Badge Photo']);
 let roster = [];
@@ -340,13 +359,24 @@ function showTab(t) {
 
 // ── HELPERS ───────────────────────────────────────────────────
 function dy(d) { return d ? Math.round((new Date(d) - T) / 86400000) : null; }
+function esc(t) { return String(t == null ? '' : t).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch])); }
+// Older scans (before Tdap tracking) get a placeholder so Tdap shows "Re-scan needed", not Missing
+function prep(data) {
+  if (data && data.credentials && !(data.v >= SCAN_VERSION) && !data.credentials['Tdap']) data.credentials['Tdap'] = { pre: true };
+  return data;
+}
+function isOutdated(c) { return c.scanned && c.data && c.data.credentials && !(c.data.v >= SCAN_VERSION); }
+// Statuses: current · expiring · expired · missing (no document) · review (document on file, no readable date)
+//           heic · na · unscanned (scanned before this credential was tracked)
 function credStatus(v, key) {
-  if (!v) return 'missing';
+  if (!v || !Object.keys(v).length) return 'missing';
+  if (v.pre) return 'unscanned';
   if (v.na) return 'na';
   if (v.nt && v.nt.toLowerCase().includes('heic')) return 'heic';
   // Presence-only credentials — just on file or missing, no expiry
   if (key && CR_PRESENCE.has(key)) return v.m ? 'missing' : 'current';
-  if (v.m || !v.e) return 'missing';
+  if (v.m) return 'missing';
+  if (!v.e) return v.decl ? 'current' : 'review';  // Tdap declination has no expiration
   const n = dy(v.e);
   if (n < 0) return 'expired';
   if (n <= 30) return 'expiring';
@@ -355,14 +385,15 @@ function credStatus(v, key) {
 function fmt(d) { if (!d) return '—'; const p = d.split('-'); return p[1] + '/' + p[2] + '/' + p[0].slice(2); }
 function rowStatus(c) {
   if (!c.scanned || !c.data || !c.data.credentials) return 'pending';
-  let e = false, s = false, m = false;
+  let e = false, s = false, m = false, r = false;
   CR.forEach(k => {
     const st = credStatus(c.data.credentials[k], k);
     if (st === 'expired') e = true;
     else if (st === 'expiring') s = true;
     else if (st === 'missing' || st === 'heic') m = true;
+    else if (st === 'review') r = true;
   });
-  if (e) return 'expired'; if (s) return 'expiring'; if (m) return 'missing'; return 'ok';
+  if (e) return 'expired'; if (s) return 'expiring'; if (m) return 'missing'; if (r) return 'review'; return 'ok';
 }
 function countCreds(c, st) {
   if (!c.data || !c.data.credentials) return 0;
@@ -390,6 +421,12 @@ function collectItems(c) {
   });
   return items;
 }
+// Documents on file whose date IHRD could not read — HR checks the file and enters the date (✎)
+function reviewItems(c) {
+  if (!c.scanned || !c.data || !c.data.credentials) return [];
+  return CR.filter(k => credStatus(c.data.credentials[k], k) === 'review')
+    .map(k => ({ cred: k, status: 'review', exp: null, days: null, note: (c.data.credentials[k] || {}).nt || '' }));
+}
 function parseName(name) {
   const creds = ['PT', 'PTA', 'OT', 'COTA', 'SLP', 'OTR'];
   const clean = name.replace(/HR Documents?|Contracts?\/ADP|ADP|Contract/gi, '').replace(/[,·]/g, ' ').trim();
@@ -410,7 +447,7 @@ function toast(msg) {
 }
 function sf(f) {
   af = f;
-  document.querySelectorAll('.frow .fb').forEach(b => b.classList.remove('on'));
+  document.querySelectorAll('#pg-roster .frow .fb').forEach(b => b.classList.remove('on'));
   document.getElementById('f-' + f).classList.add('on');
   render();
 }
@@ -448,7 +485,7 @@ async function loadRoster() {
       const p = parseName(f.name);
       const c = { id: f.id, folderName: f.name, ...p, scanned: false, scanning: false, data: null, active: f.active !== false };
       if (f.cachedData && f.cachedData.credentials) {
-        c.data = f.cachedData;
+        c.data = prep(f.cachedData);
         c.scanned = true;
         if (f.cachedData.employmentType === 'W2') c.emp = 'W2';
         else if (f.cachedData.employmentType === '1099') c.emp = '1099';
@@ -475,7 +512,7 @@ async function scanOne(idx) {
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     if (!data || data.error) throw new Error(data.error || 'No data returned');
-    roster[idx].data = data;
+    roster[idx].data = prep(data);
     roster[idx].scanned = true;
     roster[idx].scanning = false;
     if (data.employmentType === 'W2') roster[idx].emp = 'W2';
@@ -507,6 +544,24 @@ async function scanAll() {
   }));
   const toScan = checks.filter(x => x.hasChanges).map(x => x.c);
   const skipped = activeList.length - toScan.length;
+  await runScans(toScan, skipped, btn, p);
+}
+
+// Re-scan Active clinicians last scanned before Tdap tracking / the new date rules (one time)
+async function scanOutdated() {
+  const list = act().filter(isOutdated);
+  if (!list.length) { toast('Everyone is on the latest scan'); return; }
+  if (!confirm('Re-scan ' + list.length + ' active clinician(s) scanned before Tdap tracking and the new flu/TB date rules?\n\nTakes about 30–60 sec each. You can keep working while it runs.')) return;
+  const btn = document.getElementById('scanBtn');
+  btn.disabled = true;
+  document.getElementById('outdatedBtn').disabled = true;
+  const p = document.getElementById('prog'); p.classList.add('show');
+  logAction('Re-scan outdated started — ' + list.length + ' clinicians', 'system');
+  await runScans(list, 0, btn, p);
+  document.getElementById('outdatedBtn').disabled = false;
+}
+
+async function runScans(toScan, skipped, btn, p) {
 
   if (!toScan.length) {
     document.getElementById('pFill').style.width = '100%';
@@ -568,6 +623,7 @@ function updateRow(idx) {
         const badge = rs === 'expired' ? '<span class="badge bexp">🔴 Expired</span>' :
           rs === 'expiring' ? '<span class="badge bsoon">⚠️ Expiring</span>' :
           rs === 'ok' ? '<span class="badge bok">✅ Compliant</span>' :
+          rs === 'review' ? '<span class="badge brev">🔎 Needs Review</span>' :
           '<span class="badge bmiss">Missing Docs</span>';
         badgeCell.innerHTML = badge;
         actionCell.innerHTML = '<div style="display:flex;gap:5px"><button class="dbtn gold" onclick="copySignal(' + idx + ')">📋 Signal</button><button class="dbtn blue" onclick="copyDriveLink(' + idx + ')" title="Copy HR folder link">📁</button></div>';
@@ -607,6 +663,7 @@ function updateKPIs() {
   document.getElementById('pageSub').textContent =
     A.length + ' active · ' + onb + ' onboarding · ' + scannedA + ' scanned · ' + new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
   updatePct(A);
+  let r = 0;
   A.forEach(c => {
     if (!c.scanned || !c.data || !c.data.credentials) return;
     CR.forEach(k => {
@@ -614,6 +671,7 @@ function updateKPIs() {
       if (st === 'expired') e++;
       else if (st === 'expiring') s++;
       else if (st === 'missing' || st === 'heic') m++;
+      else if (st === 'review') r++;
     });
     if (rowStatus(c) === 'ok') ok++;
     totalCollect += collectItems(c).length;
@@ -621,6 +679,11 @@ function updateKPIs() {
   document.getElementById('kE').textContent = e || '—';
   document.getElementById('kS').textContent = s || '—';
   document.getElementById('kM').textContent = m || '—';
+  document.getElementById('kR').textContent = r || '—';
+  const outdated = A.filter(isOutdated).length;
+  const ob = document.getElementById('outdatedBtn');
+  ob.style.display = outdated ? '' : 'none';
+  ob.textContent = '⟳ Re-scan outdated (' + outdated + ')';
   document.getElementById('kC').textContent = ok || '—';
   document.getElementById('kQ').textContent = totalCollect || '—';
 }
@@ -628,8 +691,8 @@ function updateKPIs() {
 // ── % IHRD COMPLETE ───────────────────────────────────────────
 // Credential-level: every required credential for every ACTIVE clinician.
 // Counts as complete: Current, Expiring soon (still valid today), On File.
-// Not complete: Expired, Missing, HEIC, unreadable. N/A items are left out.
-// Active clinicians not yet scanned count as 13 incomplete items.
+// Not complete: Expired, Missing, HEIC, Needs Review. N/A and not-yet-checked (Tdap on old scans) are left out.
+// Active clinicians not yet scanned count as 14 incomplete items.
 function updatePct(A) {
   let done = 0, need = 0, fully = 0, unscanned = 0;
   A.forEach(c => {
@@ -637,7 +700,7 @@ function updatePct(A) {
     let allGood = true;
     CR.forEach(k => {
       const st = credStatus(c.data.credentials[k], k);
-      if (st === 'na') return;
+      if (st === 'na' || st === 'unscanned') return;
       need++;
       if (st === 'current' || st === 'expiring') done++; else allGood = false;
     });
@@ -679,8 +742,8 @@ function copySignal(idx) {
     if (i.status === 'expired') return '• ' + i.cred + ': EXPIRED (' + fmt(i.exp) + ') — please re-upload';
     if (i.status === 'expiring') return '• ' + i.cred + ': Expiring in ' + i.days + ' days (' + fmt(i.exp) + ') — please re-upload';
     if (i.status === 'heic') return '• ' + i.cred + ': File is HEIC format — please re-upload as JPG or PDF';
-    return '• ' + i.cred + ': Not on file — please upload to your HR Drive folder';
-  });
+    return '• ' + i.cred + (CR_ASK[i.cred] || '') + ': Not on file — please upload to your HR Drive folder';
+  }).map((l, n) => (items[n].status === 'expired' || items[n].status === 'expiring') && CR_ASK[items[n].cred] ? l.replace(' — please re-upload', ' — please upload a new one' + CR_ASK[items[n].cred]) : l);
   const msg = 'Hi ' + c.displayName.split(' ')[0] + ', this is the Independence HR team. We need the following credentials updated in your Google Drive HR folder:\n\n' + lines.join('\n') + '\n\nPlease upload at your earliest convenience. Thank you!';
   navigator.clipboard.writeText(msg).then(() => {
     toast('Signal message copied for ' + c.displayName.split(' ')[0]);
@@ -696,6 +759,7 @@ function copyAllSignals() {
     const lines = items.map(i => {
       if (i.status === 'expired') return '  • ' + i.cred + ': EXPIRED (' + fmt(i.exp) + ')';
       if (i.status === 'expiring') return '  • ' + i.cred + ': Expiring ' + fmt(i.exp) + ' (' + i.days + 'd)';
+      if (i.status === 'heic') return '  • ' + i.cred + ': HEIC file — re-upload as JPG or PDF';
       return '  • ' + i.cred + ': Missing — never uploaded';
     });
     return c.displayName + ' [' + (c.emp || '?') + ']:\n' + lines.join('\n');
@@ -715,6 +779,7 @@ function render() {
   else if (af === 'soon') fd = fd.filter(c => rowStatus(c) === 'expiring');
   else if (af === 'missing') fd = fd.filter(c => ['missing', 'expired', 'expiring'].includes(rowStatus(c)) && rowStatus(c) !== 'ok');
   else if (af === 'ok') fd = fd.filter(c => rowStatus(c) === 'ok');
+  else if (af === 'review') fd = fd.filter(c => reviewItems(c).length > 0);
   else if (af === 'pending') fd = fd.filter(c => !c.scanned);
 
   const tb = document.getElementById('tb'), em = document.getElementById('emp');
@@ -731,6 +796,7 @@ function render() {
     else if (rs === 'expired') badge = '<span class="badge bexp">🔴 Expired</span>';
     else if (rs === 'expiring') badge = '<span class="badge bsoon">⚠️ Expiring</span>';
     else if (rs === 'ok') badge = '<span class="badge bok">✅ Compliant</span>';
+    else if (rs === 'review') badge = '<span class="badge brev">🔎 Needs Review</span>';
     else badge = '<span class="badge bmiss">Missing Docs</span>';
 
     const tp = c.emp === '1099' ? '<span class="t1099">1099</span>' : c.emp === 'W2' ? '<span class="tw2b">W2</span>' : '—';
@@ -765,6 +831,7 @@ function render() {
         const expiredItems = items.filter(i => i.status === 'expired');
         const expiringItems = items.filter(i => i.status === 'expiring');
         const missingItems = items.filter(i => i.status === 'missing');
+        const revItems = reviewItems(c);
 
         let collectHtml = '';
         if (items.length > 0) {
@@ -779,19 +846,26 @@ function render() {
             ${itemHtml}
           </div>`;
         }
+        if (revItems.length) {
+          collectHtml += `<div class="collect-list">
+            <div class="cl-hdr" style="color:#0E7490">🔎 Needs Review — document is on file but the date could not be read. Open the file, then click ✎ on the card to enter the date (${revItems.length})</div>
+            ${revItems.map(i => `<div class="ci review"><span class="ci-tag">Needs Review</span>${i.cred}${i.note ? ' — ' + esc(i.note) : ''}</div>`).join('')}
+          </div>`;
+        }
 
         rows += `<tr class="xrow"><td colspan="9"><div class="det">
           ${collectHtml}
-          <div style="font-size:9px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;color:#3D52D5;margin-bottom:6px;margin-top:${items.length ? 12 : 0}px">All Credentials</div>
+          <div style="font-size:9px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;color:#3D52D5;margin-bottom:6px;margin-top:${items.length || revItems.length ? 12 : 0}px">All Credentials <span style="color:#8C90AD;font-weight:600;letter-spacing:.3px;text-transform:none">· click ✎ to enter a date by hand</span></div>
           <div class="cgrid">${CR.map(k => {
             const v = c.data.credentials[k] || {};
             const st = credStatus(v, k);
             const isPresence = CR_PRESENCE.has(k);
             const n = v.e ? dy(v.e) : null;
-            const dt = v.na ? 'N/A — W2' : st === 'heic' ? 'HEIC File' : isPresence ? (v.m ? 'Not on file' : 'On File ✓') : v.m ? 'Not on file' : v.e ? fmt(v.e) : 'Unreadable';
-            const sub = v.na ? 'Not required' : st === 'heic' ? '⚠ Re-upload as JPG or PDF' : isPresence ? (v.m ? 'Not uploaded' : 'Present') : st === 'missing' ? 'Never uploaded' : st === 'expired' ? Math.abs(n) + 'd ago' : st === 'expiring' ? n + 'd left' : 'Current';
-            const sc2 = st === 'expired' ? '#B91C1C' : st === 'expiring' ? '#92400E' : st === 'missing' ? '#2B3FA0' : st === 'heic' ? '#7C3AED' : v.na ? '#8C90AD' : '#15803D';
-            return `<div class="cc ${v.na ? 'na' : st}"><div class="cn">${k}</div><div class="cd">${dt}</div><div class="cs" style="color:${sc2}">${sub}${v.nt && st !== 'heic' ? ' · ' + v.nt : ''}</div></div>`;
+            const dt = st === 'unscanned' ? 'Not checked yet' : v.na ? 'N/A — W2' : st === 'heic' ? 'HEIC File' : isPresence ? (v.m ? 'Not on file' : 'On File ✓') : v.m ? 'Not on file' : v.e ? fmt(v.e) : v.decl ? 'Declined ✓' : 'Date unreadable';
+            const sub = st === 'unscanned' ? 'Re-scan to check' : v.na ? 'Not required' : st === 'heic' ? '⚠ Re-upload as JPG or PDF' : isPresence ? (v.m ? 'Not uploaded' : 'Present') : st === 'missing' ? 'Never uploaded' : st === 'review' ? 'On file — needs review' : st === 'expired' ? Math.abs(n) + 'd ago' : st === 'expiring' ? n + 'd left' : v.decl && !v.e ? 'Declination on file' : 'Current';
+            const sc2 = st === 'expired' ? '#B91C1C' : st === 'expiring' ? '#92400E' : st === 'missing' ? '#2B3FA0' : st === 'heic' ? '#7C3AED' : st === 'review' ? '#0E7490' : (v.na || st === 'unscanned') ? '#8C90AD' : '#15803D';
+            const ov = v.ov ? '<span class="ovtag" title="Entered by HR">MANUAL</span>' : '';
+            return `<div class="cc ${v.na ? 'na' : st}"><button class="ed" title="Enter date by hand" onclick="editCred(${idx}, '${k}')">✎</button><div class="cn">${k}${ov}</div><div class="cd">${dt}</div><div class="cs" style="color:${sc2}">${sub}${v.nt && st !== 'heic' ? ' · ' + esc(v.nt) : ''}</div></div>`;
           }).join('')}</div>
           <div class="det-btns" style="margin-top:10px">
             <button class="dbtn gold" onclick="copySignal(${idx})">📋 Copy Signal Message</button>
@@ -817,7 +891,7 @@ function renderQueue() {
   let allItems = [];
   act().forEach(c => {
     if (!c.scanned) return;
-    const items = collectItems(c);
+    const items = collectItems(c).concat(reviewItems(c));
     items.forEach(i => allItems.push({ ...i, clinician: c }));
   });
 
@@ -825,6 +899,8 @@ function renderQueue() {
   if (qaf === 'expired') allItems = allItems.filter(i => i.status === 'expired');
   else if (qaf === 'expiring') allItems = allItems.filter(i => i.status === 'expiring');
   else if (qaf === 'missing') allItems = allItems.filter(i => i.status === 'missing');
+  else if (qaf === 'review') allItems = allItems.filter(i => i.status === 'review');
+  else if (qaf === 'heic') allItems = allItems.filter(i => i.status === 'heic');
 
   if (!allItems.length) {
     const scannedCount = act().filter(c => c.scanned).length;
@@ -841,7 +917,7 @@ function renderQueue() {
     act().filter(c => c.scanned).length + ' active clinicians scanned · ' + allItems.length + ' items to collect';
 
   // Sort: expired first (most overdue), then expiring (soonest), then missing
-  const order = { expired: 0, expiring: 1, missing: 2 };
+  const order = { expired: 0, expiring: 1, missing: 2, heic: 3, review: 4 };
   allItems.sort((a, b) => {
     if (order[a.status] !== order[b.status]) return order[a.status] - order[b.status];
     if (a.days !== null && b.days !== null) return a.days - b.days;
@@ -854,11 +930,12 @@ function renderQueue() {
     { key: 'expiring', label: '⚠️ Expiring Within 30 Days — Request This Week', items: allItems.filter(i => i.status === 'expiring') },
     { key: 'missing', label: 'Missing — Never Uploaded', items: allItems.filter(i => i.status === 'missing') },
     { key: 'heic', label: '📱 HEIC Format — Must Re-upload as JPG or PDF', items: allItems.filter(i => i.status === 'heic') },
+    { key: 'review', label: '🔎 Needs Review — On File, Date Unreadable (open the file, then ✎ on the Roster to enter the date — do NOT message the clinician)', items: allItems.filter(i => i.status === 'review') },
   ].filter(g => g.items.length > 0);
 
-  const urgencyColor = { expired: '#C0392B', expiring: '#D97706', missing: '#3D52D5', heic: '#7C3AED' };
-  const urgencyLabel = { expired: 'Expired', expiring: 'Expiring', missing: 'Missing', heic: '⚠ HEIC File' };
-  const urgencyBg = { expired: '#FEECEC', expiring: '#FEF3C7', missing: '#EEF1FF', heic: '#F5F0FF' };
+  const urgencyColor = { expired: '#C0392B', expiring: '#D97706', missing: '#3D52D5', heic: '#7C3AED', review: '#0E7490' };
+  const urgencyLabel = { expired: 'Expired', expiring: 'Expiring', missing: 'Missing', heic: '⚠ HEIC File', review: 'Needs Review' };
+  const urgencyBg = { expired: '#FEECEC', expiring: '#FEF3C7', missing: '#EEF1FF', heic: '#F5F0FF', review: '#ECFEFF' };
 
   let html = `<div class="aq-wrap">
     <div class="aq-hdr">
@@ -879,12 +956,13 @@ function renderQueue() {
         : '—';
       html += `<div class="aq-row">
         <div><div class="aq-name">${i.clinician.displayName} ${tp}</div><div class="aq-sub">${i.clinician.cred || ''}</div></div>
-        <div style="font-weight:600">${i.cred}${i.note ? ' <span style="color:#8C90AD;font-size:10px;font-weight:500">· ' + i.note + '</span>' : ''}</div>
+        <div style="font-weight:600">${i.cred}${i.note ? ' <span style="color:#8C90AD;font-size:10px;font-weight:500">· ' + esc(i.note) + '</span>' : ''}</div>
         <div><span class="aq-urgency-badge" style="background:${urgencyBg[i.status]};color:${urgencyColor[i.status]}">${urgencyLabel[i.status]}</span></div>
         <div style="color:${urgencyColor[i.status]};font-weight:${i.status !== 'missing' ? 700 : 400}">${expText}</div>
         <div style="display:flex;gap:5px;flex-wrap:wrap">
-          <button class="dbtn gold" onclick="copySignal(${idx})">📋 Signal</button>
-          <button class="dbtn blue" onclick="copyDriveLink(${idx})">🔗 Folder</button>
+          ${i.status === 'review'
+            ? `<button class="dbtn blue" onclick="openDriveFolder(${idx})">📁 Open</button><button class="dbtn gold" onclick="editCred(${idx}, '${i.cred}')">✎ Enter Date</button>`
+            : `<button class="dbtn gold" onclick="copySignal(${idx})">📋 Signal</button><button class="dbtn blue" onclick="copyDriveLink(${idx})">🔗 Folder</button>`}
         </div>
       </div>`;
     });
@@ -892,6 +970,82 @@ function renderQueue() {
 
   html += '</div>';
   container.innerHTML = html;
+}
+
+// ── MANUAL DATE ENTRY (✎) ─────────────────────────────────────
+// Lets HR fix any credential IHRD read wrong. Saved on the server, kept through re-scans.
+// A later scan only replaces it if it finds a NEWER expiration date.
+function parseUS(str) {
+  const m = String(str || '').trim().match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2}|\d{4})$/);
+  if (!m) return null;
+  let y = +m[3]; if (y < 100) y += 2000;
+  const mo = +m[1], d = +m[2];
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
+  return y + '-' + String(mo).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+}
+async function sendOverride(idx, body) {
+  const c = roster[idx];
+  const r = await fetch('/api/override/' + c.id, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.error) throw new Error(j.error || ('HTTP ' + r.status));
+  const oldData = c.data;
+  c.data = prep(j.data);
+  try { detectChanges(c, oldData, c.data); } catch (e) {}
+  updateKPIs(); render();
+  if (document.getElementById('pg-queue').classList.contains('on')) renderQueue();
+  return c.data.credentials[body.cred] || {};
+}
+async function editCred(idx, k) {
+  const c = roster[idx];
+  if (!c || !c.scanned) { toast('Scan this clinician first'); return; }
+  const v = (c.data.credentials || {})[k] || {};
+  const who = c.displayName + ' — ' + k;
+  try {
+    if (v.ov && confirm(who + '\n\nThis was entered by hand. Remove the manual entry and go back to the scanned result?')) {
+      await sendOverride(idx, { cred: k, action: 'clear' });
+      logAction(who + ': manual entry removed', 'system', '✎ Cleared');
+      toast('Manual entry removed');
+      return;
+    }
+    let body;
+    if (CR_PRESENCE.has(k)) {
+      if (!confirm(who + '\n\nMark this as ON FILE? Only do this after you have opened the folder and seen the document.')) return;
+      body = { cred: k, kind: 'onfile' };
+    } else if (CR_RULE.has(k)) {
+      let kind = 'given';
+      if (k === 'Flu Vaccine' || k === 'Tdap') {
+        kind = confirm(who + '\n\nIs this a signed DECLINATION form?\n\nOK = Declination   ·   Cancel = Vaccine record') ? 'declination' : 'vaccine';
+      } else if (k === 'TB Clearance') {
+        const t = prompt(who + '\n\nWhat kind of TB document is it? Type the number:\n1 = Chest X-ray (good 5 years)\n2 = Skin test or blood test (good 1 year)\n3 = TB clearance letter / symptom screen (good 1 year)', '2');
+        if (t === null) return;
+        kind = { '1': 'xray', '2': 'test', '3': 'clearance' }[t.trim()];
+        if (!kind) { toast('Type 1, 2 or 3'); return; }
+      }
+      if (k === 'Tdap' && kind === 'declination') {
+        body = { cred: k, kind };
+      } else {
+        const what = k === 'Physical Exam' ? 'the EXAM date' : k === 'TB Clearance' ? 'the date of the X-ray / test reading / letter' : kind === 'declination' ? 'the date the declination was SIGNED' : 'the date the shot was GIVEN';
+        const d = prompt(who + '\n\nEnter ' + what + ' (MM/DD/YYYY).\nIHRD calculates the expiration date for you.');
+        if (d === null) return;
+        const iso = parseUS(d);
+        if (!iso) { toast('Date not recognized — use MM/DD/YYYY'); return; }
+        body = { cred: k, kind, date: iso };
+      }
+    } else {
+      const d = prompt(who + '\n\nEnter the EXPIRATION date printed on the document (MM/DD/YYYY):');
+      if (d === null) return;
+      const iso = parseUS(d);
+      if (!iso) { toast('Date not recognized — use MM/DD/YYYY'); return; }
+      body = { cred: k, kind: 'expires', date: iso };
+    }
+    const nv = await sendOverride(idx, body);
+    const res = nv.e ? 'expires ' + fmt(nv.e) : nv.decl ? 'declination on file' : 'on file';
+    logAction(who + ': entered by hand — ' + res, 'good', '✎ Manual');
+    toast(k + ' saved — ' + res);
+  } catch (e) {
+    toast('Could not save: ' + e.message);
+  }
 }
 
 // ── ACTIVITY LOG ──────────────────────────────────────────────
@@ -971,6 +1125,14 @@ function detectChanges(clinician, oldData, newData) {
     const newSt = credStatus(newV, k);
     if (oldSt === newSt) return;
     const label = name + ' — ' + k;
+    if (oldSt === 'unscanned') {
+      logAction(label + ': now tracked — ' + newSt.toUpperCase() + (newV.e ? ' (exp ' + fmt(newV.e) + ')' : ''), newSt === 'current' ? 'good' : 'info', 'New');
+      return;
+    }
+    if (newSt === 'review') {
+      logAction(label + ': on file but date unreadable — NEEDS REVIEW', 'info', '🔎 Review');
+      return;
+    }
     // Improvement
     if (newSt === 'current' && oldSt !== 'current') {
       logAction(label + ': ' + oldSt.toUpperCase() + ' → CURRENT' + (newV.e ? ' (exp ' + fmt(newV.e) + ')' : ''), 'good', '✅ Resolved');
